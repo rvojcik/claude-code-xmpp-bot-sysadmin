@@ -1,0 +1,9 @@
+BOT_JID=claude@domain.tld
+BOT_PASSWORD=jidpassword
+XMPP_SERVER=xmpp.server.tld
+# Allowed JID are only JID allowed to talk with bot
+ALLOWED_JID=manager@domain.tld
+CLAUDE_CMD=/path/to/bin/claude
+OMEMO_DATA_PATH=/path/to/.local/share/claude-xmpp-bot/omemo.json
+TASK_SPOOL_DIR=/path/to/.local/share/claude-xmpp-bot/tasks
+TASK_POLL_INTERVAL=10

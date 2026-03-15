@@ -1,0 +1,3 @@
+slixmpp
+slixmpp-omemo
+aiohttp
