@@ -126,11 +126,11 @@ register_plugin(XEP_0384Impl)
 # ── Claude Code Integration ─────────────────────────────────────────
 
 CLAUDE_SYSTEM_PROMPT = (
-    "You are chatting with a user via XMPP. You have access to the filesystem under /home/wire. "
+    "You are chatting with a user via XMPP. You have access to the filesystem under $HOME. "
     "When the user asks you to send/share a file, include the marker [SENDFILE:/absolute/path/to/file] "
     "in your response. The bot will upload and send it as an XMPP file attachment. "
     "You can include multiple [SENDFILE:...] markers. You can also include a text message alongside them. "
-    "Example: 'Here is the file you requested [SENDFILE:/home/wire/Downloads/report.pdf]'"
+    "Example: 'Here is the file you requested [SENDFILE:/path/to/Downloads/report.pdf]'"
 )
 
 
@@ -178,6 +178,8 @@ class ClaudeBot(slixmpp.ClientXMPP):
     def __init__(self):
         super().__init__(BOT_JID, BOT_PASSWORD)
 
+        self._task_watcher_running = False
+
         self.add_event_handler("session_start", self.on_start)
         self.add_event_handler("message", self.on_message)
 
@@ -194,6 +196,7 @@ class ClaudeBot(slixmpp.ClientXMPP):
         )
 
     async def on_start(self, event):
+        self.reconnect_delay = RECONNECT_DELAY_INITIAL
         self.send_presence(pshow="chat", pstatus="Claude AI Bot (OMEMO enabled)")
         await self.get_roster()
         log.info("Bot connected and ready as %s (OMEMO enabled)", BOT_JID)
@@ -213,8 +216,10 @@ class ClaudeBot(slixmpp.ClientXMPP):
             "Hey! I'm online and ready to chat (OMEMO encryption enabled)."
         )
 
-        # Start task spool watcher
-        asyncio.ensure_future(self.watch_task_spool())
+        # Start task spool watcher (only once)
+        if not self._task_watcher_running:
+            self._task_watcher_running = True
+            asyncio.ensure_future(self.watch_task_spool())
 
     async def watch_task_spool(self):
         """Poll the task spool directory for .task files and process them."""
@@ -438,10 +443,27 @@ class ClaudeBot(slixmpp.ClientXMPP):
             await self.send_encrypted_or_plain(sender, f"Error: {e}")
 
 
+RECONNECT_DELAY_INITIAL = 5
+RECONNECT_DELAY_MAX = 300
+
+
 async def main():
     bot = ClaudeBot()
-    bot.connect(XMPP_SERVER, 5222)
-    await bot.disconnected
+    bot.reconnect_delay = RECONNECT_DELAY_INITIAL
+
+    while True:
+        bot.connect(XMPP_SERVER, 5222)
+        log.info("Connecting to %s ...", XMPP_SERVER)
+
+        try:
+            await bot.disconnected
+        except Exception as e:
+            log.error("Connection error: %s", e)
+
+        delay = bot.reconnect_delay
+        log.warning("Disconnected. Reconnecting in %d seconds ...", delay)
+        await asyncio.sleep(delay)
+        bot.reconnect_delay = min(delay * 2, RECONNECT_DELAY_MAX)
 
 
 if __name__ == "__main__":
