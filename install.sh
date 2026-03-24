@@ -171,7 +171,12 @@ read -rp "$(echo -e "${CYAN}[?]${NC} Install as systemd service? [Y/n]: ")" INST
 INSTALL_SERVICE="${INSTALL_SERVICE:-Y}"
 
 if [[ "$INSTALL_SERVICE" =~ ^[Yy] ]]; then
-    sudo tee "/etc/systemd/system/${SERVICE_NAME}.service" > /dev/null << SERVICEEOF
+    read -rp "$(echo -e "${CYAN}[?]${NC} Install as (u)ser service or (s)ystem service? [u/s]: ")" SERVICE_TYPE
+    SERVICE_TYPE="${SERVICE_TYPE:-u}"
+
+    if [[ "$SERVICE_TYPE" =~ ^[Ss] ]]; then
+        # System-level service (requires sudo, runs as current user)
+        sudo tee "/etc/systemd/system/${SERVICE_NAME}.service" > /dev/null << SERVICEEOF
 [Unit]
 Description=Claude XMPP Bot — Server-Side Agent
 After=network-online.target
@@ -185,9 +190,7 @@ WorkingDirectory=${INSTALL_DIR}
 EnvironmentFile=${INSTALL_DIR}/env
 ExecStart=${VENV_DIR}/bin/python3 ${INSTALL_DIR}/xmpp-claude-bot.py
 Restart=always
-RestartSec=10
-StartLimitIntervalSec=300
-StartLimitBurst=5
+RestartSec=5
 
 # Security hardening
 NoNewPrivileges=false
@@ -198,18 +201,63 @@ PrivateTmp=false
 WantedBy=multi-user.target
 SERVICEEOF
 
-    sudo systemctl daemon-reload
-    ok "Systemd service installed: ${SERVICE_NAME}"
+        sudo systemctl daemon-reload
+        ok "System service installed: ${SERVICE_NAME}"
 
-    read -rp "$(echo -e "${CYAN}[?]${NC} Start the bot now? [Y/n]: ")" START_NOW
-    START_NOW="${START_NOW:-Y}"
-    if [[ "$START_NOW" =~ ^[Yy] ]]; then
-        sudo systemctl enable --now "$SERVICE_NAME"
-        ok "Bot started!"
-        echo ""
-        sudo systemctl status "$SERVICE_NAME" --no-pager -l | head -15
+        read -rp "$(echo -e "${CYAN}[?]${NC} Start the bot now? [Y/n]: ")" START_NOW
+        START_NOW="${START_NOW:-Y}"
+        if [[ "$START_NOW" =~ ^[Yy] ]]; then
+            sudo systemctl enable --now "$SERVICE_NAME"
+            ok "Bot started!"
+            echo ""
+            sudo systemctl status "$SERVICE_NAME" --no-pager -l | head -15
+        else
+            info "Start later with: sudo systemctl enable --now $SERVICE_NAME"
+        fi
     else
-        info "Start later with: sudo systemctl enable --now $SERVICE_NAME"
+        # User-level service (no sudo needed, survives logout with lingering)
+        UNIT_DIR="$HOME/.config/systemd/user"
+        mkdir -p "$UNIT_DIR"
+
+        cat > "$UNIT_DIR/${SERVICE_NAME}.service" << SERVICEEOF
+[Unit]
+Description=Claude XMPP Bot — Server-Side Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=${INSTALL_DIR}
+EnvironmentFile=${INSTALL_DIR}/env
+ExecStart=${VENV_DIR}/bin/python3 ${INSTALL_DIR}/xmpp-claude-bot.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+SERVICEEOF
+
+        systemctl --user daemon-reload
+        ok "User service installed: ${SERVICE_NAME}"
+
+        # Enable lingering so the service runs even when not logged in
+        if ! loginctl show-user "$(whoami)" 2>/dev/null | grep -q "Linger=yes"; then
+            info "Enabling lingering so the bot runs after logout..."
+            sudo loginctl enable-linger "$(whoami)" 2>/dev/null || \
+                loginctl enable-linger "$(whoami)" 2>/dev/null || \
+                warn "Could not enable lingering — bot may stop when you log out"
+        fi
+
+        read -rp "$(echo -e "${CYAN}[?]${NC} Start the bot now? [Y/n]: ")" START_NOW
+        START_NOW="${START_NOW:-Y}"
+        if [[ "$START_NOW" =~ ^[Yy] ]]; then
+            systemctl --user enable --now "$SERVICE_NAME"
+            ok "Bot started!"
+            echo ""
+            systemctl --user status "$SERVICE_NAME" --no-pager -l | head -15
+        else
+            info "Start later with: systemctl --user enable --now $SERVICE_NAME"
+        fi
     fi
 else
     info "Skipped systemd setup. Run manually with:"
@@ -220,13 +268,20 @@ fi
 TASK_SCRIPT="$INSTALL_DIR/xmpp-task.sh"
 chmod +x "$TASK_SCRIPT"
 
+if [[ "$SERVICE_TYPE" =~ ^[Ss] ]]; then
+    SYSTEMCTL_CMD="sudo systemctl"
+else
+    SYSTEMCTL_CMD="systemctl --user"
+fi
+
 echo ""
 echo "============================================"
 echo "  Installation Complete!"
 echo "============================================"
 echo ""
 echo "  Install dir:  $INSTALL_DIR"
-echo "  Bot service:  sudo systemctl status $SERVICE_NAME"
+echo "  Bot service:  $SYSTEMCTL_CMD status $SERVICE_NAME"
+echo "  Bot logs:     journalctl $( [[ "$SERVICE_TYPE" =~ ^[Ss] ]] && echo "-u" || echo "--user -u" ) $SERVICE_NAME -f"
 echo "  Action log:   /var/log/claude-agent/actions.log"
 echo "  Backups:      /var/backups/claude-agent/"
 echo ""
